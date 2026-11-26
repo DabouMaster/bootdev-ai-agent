@@ -1,5 +1,6 @@
 import os
 import argparse
+import sys
 from dotenv import load_dotenv
 from openai import OpenAI
 from prompts import system_prompt
@@ -28,34 +29,52 @@ def main():
             {"role": "user", "content": args.user_prompt},
     ]
 
-    response = client.chat.completions.create(
-        model="openrouter/free",
-        messages=messages,
-        temperature=0,
-        tools=available_functions,
-    )
+    # Starting the loop for the agent to be able ot iterate
+    total_prompt_tokens = 0
+    total_response_tokens = 0
+    operation_success = False
 
-    message = response.choices[0].message
+    max_iterations = 20
+    for _ in range(max_iterations):
+        response = client.chat.completions.create(
+            model="openrouter/free",
+            messages=messages,
+            temperature=0,
+            tools=available_functions,
+        )
 
-    if response.usage is None:
-        raise RuntimeError("No usage metadata stored in response")
+        message = response.choices[0].message
+        messages.append(message)    
+        
+        if response.usage is None:
+            raise RuntimeError("No usage metadata stored in response")        
+        
+        total_response_tokens += response.usage.completion_tokens
+        total_prompt_tokens += response.usage.prompt_tokens
+        
+        if message.tool_calls:
+            for tool_call in message.tool_calls:
+                result_message = call_function(tool_call, verbose=args.verbose)
+                messages.append(result_message)
+                if not result_message["content"]:
+                    raise RuntimeError(
+                        f"Function '{tool_call.function.name}({tool_call.function.arguments})' returned empty content"
+                    )
+                if args.verbose:
+                    print(f"-> {result_message['content']}")
 
+        else:
+            print(message.content)
+            operation_success = True
+            break
+    
     if args.verbose:
         print(f"User prompt: {args.user_prompt}")
-        print(f"Prompt tokens: {response.usage.prompt_tokens}\nResponse tokens: {response.usage.completion_tokens}")    
+        print(f"Prompt tokens: {total_prompt_tokens}\nResponse tokens: {total_response_tokens}")
     
-    if message.tool_calls:
-        for tool_call in message.tool_calls:
-            result_message = call_function(tool_call, verbose=args.verbose)
-            if not result_message["content"]:
-                raise RuntimeError(
-                    f"Function '{tool_call.function.name}({tool_call.function.arguments})' returned empty content"
-                )
-            if args.verbose:
-                print(f"-> {result_message['content']}")
-
-    else:
-        print(message.content)
+    if not operation_success:
+        print(f"Couldn't find a solution in less than {max_iterations} iterations, aborting.")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
